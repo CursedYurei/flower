@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>для тебя</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}canvas{display:block;width:100%;height:100%;object-fit:contain}</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1920" role="img" aria-label="Пион из слов «я люблю тебя»"></canvas>
+<script>
+const cv=document.getElementById('c'), g=cv.getContext('2d');
+const WORD="я*люблю*тебя*", CW=10, CH=15, COLS=108, ROWS=128;
+const fl=document.createElement('canvas'); fl.width=1080; fl.height=1920; const f=fl.getContext('2d');
+const clamp=x=>Math.max(0,Math.min(1,x)), ease=x=>{x=clamp(x);return x*x*(3-2*x)}, mix=(a,b,k)=>a+(b-a)*k;
+let seed=7; const rand=(a,b)=>{seed=(seed*16807)%2147483647; return a+(b-a)*(seed/2147483647)};
+
+// лепестки: ровные кольца, внутри кольца почти одинаковые, с лёгким разбросом
+//   число, длина, наклон от вертикали, полуширина
+const RINGS=[[3,.42,.30,.42],[3,.58,.52,.52],[4,.73,.74,.52],[4,.90,1.06,.64],[5,1.02,1.44,.60],[5,1.04,1.96,.60]];
+const PETALS=[];
+RINGS.forEach(([n,len,tilt,wid],ring)=>{
+  for(let i=0;i<n;i++) PETALS.push({
+    len:len*rand(.97,1.03), tilt:tilt+rand(-.035,.035), wid:wid*rand(.96,1.04),
+    phi:i*2*Math.PI/n+ring*.7+rand(-.06,.06), tone:rand(-.035,.035), ring
+  });
+});
+
+// округлый лепесток-ложечка: узкий у основания, широкий и круглый на конце
+function point(p,u,v,b){
+  u*=1-.20*v*v*v*v-.05*v*v;                              // округлый верхний край
+  const k=mix(1.5,.85,b), t0=mix(.12,p.tilt,b)+k/2, th=t0-k*u, L=p.len*mix(.62,1,b);
+  let r=.04+L*(Math.cos(th)-Math.cos(t0))/k, y=L*(Math.sin(t0)-Math.sin(th))/k;
+  const shape=.14+.86*Math.pow(Math.sin(Math.min(1,u/.6)*Math.PI/2),.8);
+  const w=p.wid*mix(.75,1,b)*shape, cup=.46*v*v*w;          // края приподняты чашей
+  r-=Math.cos(th)*cup; y+=Math.sin(th)*cup-p.ring*.012;
+  r*=1+.13*v; y+=.035*v;
+  const side=v*w, c=Math.cos(p.phi), s=Math.sin(p.phi);
+  return [r*c-side*s, (y-.12)*1.12, r*s+side*c];
+}
+
+const STOPS=[[0,[62,0,30]],[.28,[140,4,68]],[.52,[228,20,112]],[.70,[255,88,160]],[.84,[255,176,212]],[1,[255,255,255]]];
+function col(s){s=clamp(s);let i=1;while(s>STOPS[i][0])i++;const [p,a]=STOPS[i-1],[q,c]=STOPS[i],k=(s-p)/(q-p);
+  return `rgb(${a.map((x,j)=>x+(c[j]-x)*k|0)})`}
+// атлас букв: 32 оттенка × 9 символов, так кадр рисуется быстрее
+function atlas(color){const c=document.createElement('canvas');c.width=WORD.length*16;c.height=20;const x=c.getContext('2d');
+  x.font='700 15.5px "DejaVu Sans Mono",Menlo,monospace';x.textAlign='center';x.textBaseline='middle';x.fillStyle=color;
+  [...WORD].forEach((ch,i)=>x.fillText(ch,i*16+8,10));return c}
+const GLYPHS=Array.from({length:32},(_,i)=>atlas(col(i/31))), YELLOW=atlas('#ffe36e');
+const L=(()=>{const v=[-.55,.62,.56],n=Math.hypot(...v);return v.map(x=>x/n)})();
+
+const NU=12, NV=14, PITCH=.95;
+// свой растеризатор: по 4 точки на букву, для каждой знаем лепесток и глубину
+const SW=COLS*2, SH=ROWS*2, N=SW*SH;
+const zb=new Float32Array(N), ids=new Uint8Array(N), edge=new Uint8Array(N), lum=new Float32Array(N);
+function triangle(A,B,C,id,tone){
+  const ax=A.x/5, ay=A.y/7.5, bx=B.x/5, by=B.y/7.5, cx=C.x/5, cy=C.y/7.5;
+  const den=(by-cy)*(ax-cx)+(cx-bx)*(ay-cy); if(Math.abs(den)<1e-6) return;
+  const x0=Math.max(0,Math.floor(Math.min(ax,bx,cx))), x1=Math.min(SW-1,Math.ceil(Math.max(ax,bx,cx)));
+  const y0=Math.max(0,Math.floor(Math.min(ay,by,cy))), y1=Math.min(SH-1,Math.ceil(Math.max(ay,by,cy)));
+  for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
+    const p=((by-cy)*(x+.5-cx)+(cx-bx)*(y+.5-cy))/den, q=((cy-ay)*(x+.5-cx)+(ax-cx)*(y+.5-cy))/den, r=1-p-q;
+    if(p<-.001||q<-.001||r<-.001) continue;
+    const m=y*SW+x, d=p*A.d+q*B.d+r*C.d;
+    if(d<=zb[m]) continue;
+    const X=(x*5-540)/1.054+540, Y=(y*7.5-875)/1.054+690;
+    const u=p*A.u+q*B.u+r*C.u, v=Math.abs(p*A.v+q*B.v+r*C.v), diff=p*A.diff+q*B.diff+r*C.diff;
+    let s=.11+.46*u*u*u+.30*diff*diff+tone;           // у основания темно
+    const rim=u>.82||(v>.82&&u>.45);                       // кромка лепестка
+    if(rim) s+=.20+.34*diff*diff+.26*clamp((640-X)/320)*clamp((800-Y)/280);
+    s*=1-.45*clamp((Y-780)/380)*clamp(1.3-u*.6);       // низ уходит в тень
+    zb[m]=d; ids[m]=id; lum[m]=s; edge[m]=rim?1:0;
+  }
+}
+function paint(t){
+  const b=ease((t-.7)/4.3), yaw=t*.45, R=470*mix(.45,1,ease(t/3.5));
+  const cy=Math.cos(yaw), sy=Math.sin(yaw), cp=Math.cos(PITCH), sp=Math.sin(PITCH);
+  const view=([x,y,z])=>{const x1=x*cy-z*sy, z1=x*sy+z*cy; return [x1, y*cp-z1*sp, y*sp+z1*cp]};
+  const screen=q=>{const k=4.2/(4.2-q[2]); return [540+q[0]*R*k, 875-q[1]*R*k]};
+  zb.fill(-1e9); ids.fill(0);
+  PETALS.forEach((p,i)=>{
+    const Q=[];
+    for(let a=0;a<=NU;a++)for(let c=0;c<=NV;c++){const u=a/NU, v=c/NV*2-1; Q.push({q:view(point(p,u,v,b)),u,v})}
+    for(let a=0;a<=NU;a++)for(let c=0;c<=NV;c++){
+      const n=a*(NV+1)+c, P=Q[n], A=Q[a<NU?n+NV+1:n].q, B=Q[a?n-NV-1:n].q, C=Q[c<NV?n+1:n].q, D=Q[c?n-1:n].q;
+      const e=[A[0]-B[0],A[1]-B[1],A[2]-B[2]], h=[C[0]-D[0],C[1]-D[1],C[2]-D[2]];
+      let M=[e[1]*h[2]-e[2]*h[1], e[2]*h[0]-e[0]*h[2], e[0]*h[1]-e[1]*h[0]];
+      const len=Math.hypot(...M)||1; if(M[2]<0)M=M.map(x=>-x);
+      P.diff=Math.max(0,(M[0]*L[0]+M[1]*L[1]+M[2]*L[2])/len);
+      [P.x,P.y]=screen(P.q); P.d=P.q[2];
+    }
+    for(let a=0;a<NU;a++)for(let c=0;c<NV;c++){
+      const n=a*(NV+1)+c, A=Q[n], B=Q[n+1], C=Q[n+NV+2], D=Q[n+NV+1];
+      triangle(A,B,C,i+1,p.tone); triangle(A,C,D,i+1,p.tone);
+    }
+  });
+  const dots=[];
+  if(b>.5) for(let i=0;i<14;i++){                          // тычинки
+    const a=i*2.4, r=.01+.008*i, q=view([Math.cos(a)*r, .08+.03*Math.sin(i), Math.sin(a)*r]);
+    const [X,Y]=screen(q), m=(Y/15|0)*COLS+(X/10|0), k=(Y/7.5|0)*SW+(X/5|0);
+    if(q[2]>zb[k]-.06) dots.push(m);
+  }
+  return new Set(dots);
+}
+// чёрная щель: рядом лежит другой лепесток, который выше этого
+const NEAR=[[-1,0],[1,0],[-2,0],[2,0],[-3,0],[3,0],[0,-1],[0,1],[0,-2],[0,2],[-2,-1],[2,-1],[-2,1],[2,1],[-1,-1],[1,1],[1,-1],[-1,1]];
+function gap(x,y){
+  const m=y*SW+x;
+  for(const [dx,dy] of NEAR){
+    if(ids[m]<=10&&(Math.abs(dx)>2||Math.abs(dy)>1)) continue;
+    const i=x+dx, j=y+dy; if(i<0||j<0||i>=SW||j>=SH) continue;
+    const n=j*SW+i; if(!ids[n]||ids[n]===ids[m]) continue;
+    const up=zb[n]-zb[m];
+    if(up>.05||(edge[n]&&up>0)) return true;
+  }
+  return false;
+}
+function cells(t){
+  const dots=paint(t), out=[];
+  for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++){
+    let sum=0, n=0;
+    for(let j=0;j<2;j++)for(let i=0;i<2;i++){const sx=x*2+i, sy=y*2+j;
+      if(ids[sy*SW+sx]&&!gap(sx,sy)){sum+=lum[sy*SW+sx];n++}}
+    const yellow=dots.has(y*COLS+x);
+    if(n>=3||yellow) out.push({x,y,s:n?clamp(sum/n):1,yellow});
+  }
+  return out;
+}
+
+const rnd=n=>{const x=Math.sin(n*91.73)*43758.5453;return x-Math.floor(x)};
+function sprite(rgb){const c=document.createElement('canvas');c.width=c.height=48;const x=c.getContext('2d'),r=x.createRadialGradient(24,24,0,24,24,24);
+  r.addColorStop(0,`rgba(${rgb},.55)`);r.addColorStop(.4,`rgba(${rgb},.2)`);r.addColorStop(1,`rgba(${rgb},0)`);x.fillStyle=r;x.fillRect(0,0,48,48);return c}
+const haloW=sprite('255,215,235'), haloP=sprite('255,20,120');
+function flower(t){
+  f.clearRect(0,0,1080,1920);
+  const D=Math.max(0,t-10.6);
+  for(const c of cells(Math.min(t,10.6))){
+    let px=(c.x+.5)*CW, py=(c.y+.5)*CH, al=clamp(t/1.2);
+    if(D>0){const n=c.y*COLS+c.x, start=(1080-px)/1080*1.1, d=Math.max(0,D-start*.8);
+      px+=(120*d*d+(rnd(n)-.3)*220*d); py+=(rnd(n+7)-.5)*260*d+Math.sin(t*3+rnd(n+3)*6.28)*18*d; al=clamp(1-d/1.7)*clamp(4.2-D);}
+    const white=c.s>.80;
+    if(white||c.s>.62){f.globalAlpha=al*(white?.55:.2); const r=white?18:13;
+      f.globalCompositeOperation='lighter'; f.drawImage(white?haloW:haloP,px-r,py-r,r*2,r*2); f.globalCompositeOperation='source-over';}
+    f.globalAlpha=al;
+    f.drawImage(c.yellow?YELLOW:GLYPHS[Math.min(31,c.s*31|0)], ((c.x+c.y*3)%WORD.length)*16,0,16,20, px-8,py-10,16,20);
+  }
+  f.globalAlpha=1;
+}
+// лепестки и снежинки собраны из тех же букв, на той же сетке, что и цветок
+const ICE=atlas('#ffffff'), FROST=atlas('#b9d4ff'), haloI=sprite('150,190,255');
+// картинка одной частицы: сначала свечение, потом буквы
+function stamp(cells, halo, glow){
+  const c=document.createElement('canvas'); c.width=c.height=240; const x=c.getContext('2d');
+  x.globalCompositeOperation='lighter';
+  let sx=0, sy=0;
+  for(const [i,j] of cells){ sx+=i*10; sy+=j*15; x.globalAlpha=glow; x.drawImage(halo,120+i*10-22,120+j*15-22,44,44) }
+  if(cells.length){ x.globalAlpha=glow*.55; x.drawImage(halo,120+sx/cells.length-90,120+sy/cells.length-90,180,180) }   // мягкий ореол
+  x.globalCompositeOperation='source-over'; x.globalAlpha=1;
+  for(const [i,j,img] of cells){ const n=(((i+j*3)%WORD.length)+WORD.length)%WORD.length;
+    x.drawImage(img,n*16,0,16,20,120+i*10-8,120+j*15-10,16,20) }
+  return c;
+}
+function petalStamp(size,angle,flip){
+  const cells=[], c=Math.cos(angle), s=Math.sin(angle);
+  for(let j=-6;j<=6;j++)for(let i=-10;i<=10;i++){
+    const x=i*10, y=j*15, u=(x*c+y*s)/flip, n=(-x*s+y*c)/size;
+    if(Math.abs(n)>1) continue;
+    const half=size*.80*Math.sqrt(1-n*n)*(1-.45*n);                      // широкий верх, узкий низ
+    if(Math.abs(u)>half || (n<-.62&&Math.abs(u)<(-.62-n)*size*.75)) continue;   // выемка на кончике
+    const edge=Math.abs(u)>half-12||n<-.7;
+    const light=edge ? (u<size*.15?.90:.72) : clamp(.58-.18*n);
+    cells.push([i,j,GLYPHS[light*31|0]]);
+  }
+  return stamp(cells,haloP,.34);
+}
+// снежинки нарисованы по клеткам, так шесть лучей читаются чётко
+const FLAKES=[
+ [" # # ",
+  "#####",
+  " # # "],
+ [" #   # ",
+  "  # #  ",
+  "#######",
+  "  # #  ",
+  " #   # "],
+ ["   #     #   ",
+  " ## #   # ## ",
+  "     # #     ",
+  "#############",
+  "     # #     ",
+  " ## #   # ## ",
+  "   #     #   "]];
+function snowStamp(rows){
+  const cells=[], cx=rows[0].length>>1, cy=rows.length>>1;
+  rows.forEach((row,j)=>[...row].forEach((ch,i)=>{ if(ch==='#') cells.push([i-cx,j-cy,Math.hypot((i-cx)*10,(j-cy)*15)<18?ICE:(i+j)%3?ICE:FROST]) }));
+  return stamp(cells,haloI,.36);
+}
+// кадры рисуются один раз, поэтому анимация не тормозит
+const PETAL_FRAMES=[50,64,80].map(size=>Array.from({length:32},(_,k)=>{const a=k/32*2*Math.PI;
+  return petalStamp(size, Math.sin(a)*1.15, .68+.32*Math.cos(a*2))}));
+const SNOW_FRAMES=FLAKES.map(rows=>[snowStamp(rows)]);
+const FALL=(n,make)=>Array.from({length:n},(_,i)=>make(i,k=>rnd(i*13.7+k)));
+const LEAVES=FALL(13,(i,r)=>({x:(i*.618%1)*1080, y:r(2)*2100, type:i%6===0?2:i%2, speed:55+r(4)*65, sway:25+r(5)*55, spin:(r(6)-.5)*1.3, ph:r(7)*6.28, near:i%6===0}));
+const SNOW=FALL(20,(i,r)=>({x:(i*.618%1+.31)%1*1080, y:r(22)*2100, type:i%7===0?2:i%2, speed:35+r(24)*55, sway:12+r(25)*30, spin:(r(26)-.5)*.9, ph:r(27)*6.28, near:i%7===0}));
+function fall(T,near){
+  g.globalCompositeOperation='lighter';
+  for(const [list,frames,turn] of [[SNOW,SNOW_FRAMES,1],[LEAVES,PETAL_FRAMES,2*Math.PI]]){
+    for(const p of list){ if(p.near!==near) continue;
+      const x=p.x+Math.sin(T*.8+p.ph)*p.sway, y=(p.y+p.speed*T)%2100-90, set=frames[p.type];
+      const phase=(((p.ph+T*p.spin)/turn)%1+1)%1;
+      g.globalAlpha=near?.95:list===LEAVES?[.72,.9,.82][p.type]:[.55,.72,.65][p.type];
+      g.drawImage(set[phase*set.length|0],x-120,y-120);
+    }
+  }
+  g.globalAlpha=1; g.globalCompositeOperation='source-over';
+}
+function frame(t,T=t){
+  g.fillStyle='#000';g.fillRect(0,0,1080,1920);
+  fall(T,false);
+  flower(t);
+  g.drawImage(fl,0,0);
+  fall(T,true);
+}
+window.Telegram?.WebApp?.ready(); window.Telegram?.WebApp?.expand();
+let t0;
+function loop(now){t0??=now;const T=(now-t0)/1000;frame(T%15,T);requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+</script>
+</body></html>
